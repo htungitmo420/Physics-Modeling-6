@@ -63,6 +63,7 @@
       i < data.gaps.length ? number(data.gaps[i], 5) : "—",
     ]));
     byId("grid-check").hidden = !data.gridComparison.length;
+    byId("isolated-grid-note").hidden = Boolean(data.gridComparison.length);
     renderRows("grid-values", data.gridComparison.map(({ intervals, firstGap, maxError }) => [
       intervals, number(firstGap, 9), number(maxError, 9),
     ]));
