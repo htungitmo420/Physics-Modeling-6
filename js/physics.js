@@ -1,138 +1,23 @@
 (() => {
   "use strict";
-
-  const KINETIC = 0.0380998212; // ℏ² / (2mₑ), eV·nm²
+  const KINETIC = 0.0380998212;
   const BAND_COUNT = 5;
-  const GRID_SIZES = [192, 384, 768];
-
-  // The propagator is [[C, S], [-q² S, C]]. For an evanescent
-  // segment divide every matrix element by exp(z) before matching.
-  function segment(q2, length) {
-    const z = Math.sqrt(Math.abs(q2)) * length;
-    if (q2 < 0) {
-      return [(1 + Math.exp(-2 * z)) / 2, z ? -Math.expm1(-2 * z) * length / (2 * z) : length, Math.exp(-z)];
-    }
-    return [Math.cos(z), z ? Math.sin(z) * length / z : length, 1];
-  }
-
-  function halfCell(energy, a, c, height) {
-    const q2 = energy / KINETIC;
-    const p2 = (energy - height) / KINETIC;
-    const [ca, sa] = segment(q2, a / 2);
-    const [cb, sb] = segment(p2, (c - a) / 2);
-    // Match from the two symmetry centers. Boundary types are NN, ND, DN, DD.
-    return [
-      ca * p2 * sb + q2 * sa * cb,
-      ca * cb - q2 * sa * sb,
-      p2 * sa * sb - ca * cb,
-      sa * cb + ca * sb,
-    ];
-  }
-
-  function cellEquation(energy, a, c, height, target) {
-    const q2 = energy / KINETIC;
-    const p2 = (energy - height) / KINETIC;
-    const [ca, sa] = segment(q2, a);
-    const [cb, sb, scale] = segment(p2, c - a);
-    return ca * cb - (q2 + p2) * sa * sb / 2 - target * scale;
-  }
+  const DEFAULT_INTERVALS = 768;
 
   function bisect(fn, left, right, positiveLeft) {
-    for (let iteration = 0; iteration < 60; iteration++) {
-      const mid = (left + right) / 2;
-      if (mid === left || mid === right) break;
-      const value = fn(mid);
-      if (value === 0) return mid;
-      if ((value > 0) === positiveLeft) left = mid;
-      else right = mid;
+    for (let iteration = 0; iteration < 55; iteration++) {
+      const middle = (left + right) / 2;
+      if (middle === left || middle === right) break;
+      if ((fn(middle) > 0) === positiveLeft) left = middle;
+      else right = middle;
     }
     return (left + right) / 2;
   }
 
-  function finiteBands(a, c, height) {
-    // Separate same-parity and opposite-parity problems so a narrow
-    // band or a closed gap cannot hide both edges in one sign test.
-    const step = Math.PI / (48 * c);
-    const freeTop = KINETIC * (BAND_COUNT * Math.PI / c) ** 2;
-    const isolatedTop = KINETIC * (BAND_COUNT * Math.PI / a) ** 2;
-    const bound = Math.min(freeTop + height, isolatedTop);
-    const steps = Math.ceil(Math.sqrt(bound / KINETIC) / step) + 1;
-    const roots = [];
-    let left = 0;
-    let before = halfCell(left, a, c, height);
-    for (let i = 1; i <= steps; i++) {
-      const right = KINETIC * (i * step) ** 2;
-      const after = halfCell(right, a, c, height);
-      for (let type = 0; type < 4; type++) {
-        if (after[type] === 0 || (before[type] !== 0 && (before[type] > 0) !== (after[type] > 0))) {
-          const root = after[type] === 0 ? right : bisect(
-            energy => halfCell(energy, a, c, height)[type], left, right, before[type] > 0,
-          );
-          roots.push({ energy: root, periodic: type === 0 || type === 3 });
-        }
-      }
-      before = after;
-      left = right;
-      // Earlier intervals have already been searched for all four types.
-      if (roots.length >= 2 * BAND_COUNT) break;
-    }
-    roots.sort((x, y) => x.energy - y.energy);
-    return Array.from({ length: BAND_COUNT }, (_, i) => {
-      const lower = roots[2 * i];
-      const upper = roots[2 * i + 1];
-      if (!upper || lower.periodic === upper.periodic) {
-        throw new Error("Не удалось разделить границы энергетических зон.");
-      }
-      const tolerance = 32 * Number.EPSILON * Math.max(1, upper.energy);
-      if (upper.energy - lower.energy < tolerance) {
-        const energy = (lower.energy + upper.energy) / 2;
-        return { min: energy, max: energy, center: energy, boundary: energy };
-      }
-      const center = lower.periodic ? lower.energy : upper.energy;
-      const boundary = lower.periodic ? upper.energy : lower.energy;
-      return { min: lower.energy, max: upper.energy, center, boundary };
-    });
-  }
-
-  function free(c, k) {
-    return [-3, -2, -1, 0, 1, 2, 3]
-      .map(index => KINETIC * (Math.PI * (k + 2 * index) / c) ** 2)
-      .sort((x, y) => x - y).slice(0, BAND_COUNT);
-  }
-
   function edgeLimits(center, boundary) {
     return center.map((value, i) => ({
-      min: Math.min(value, boundary[i]),
-      max: Math.max(value, boundary[i]),
+      min: Math.max(0, Math.min(value, boundary[i])), max: Math.max(0, value, boundary[i]),
     }));
-  }
-
-  function spectrum(a, c, height, regime) {
-    if (regime === "isolated") {
-      const levels = Array.from({ length: BAND_COUNT }, (_, i) => KINETIC * ((i + 1) * Math.PI / a) ** 2);
-      return { edges: levels.map(min => ({ min, max: min })), at: () => levels };
-    }
-    if (regime === "free" || height === 0) {
-      const center = free(c, 0);
-      const boundary = free(c, 1);
-      return {
-        edges: edgeLimits(center, boundary),
-        at: k => free(c, k),
-      };
-    }
-    const edges = finiteBands(a, c, height);
-    return {
-      edges,
-      at(k) {
-        const target = Math.cos(Math.PI * k);
-        return edges.map(({ min, max, center, boundary }) => {
-          if (k === 0) return center;
-          if (k === 1) return boundary;
-          if (min === max) return min;
-          return bisect(energy => cellEquation(energy, a, c, height, target), min, max, center === min);
-        });
-      },
-    };
   }
 
   function gaps(edges) {
@@ -182,11 +67,96 @@
     return edgeLimits(periodic, antiperiodic);
   }
 
-  function solve({ a, c, height, regime }) {
+  function gridHamiltonian(a, c, height, intervals) {
+    const dx = c / intervals;
+    const kinetic = KINETIC / dx ** 2;
+    // Center the well at zero; a translation does not change Bloch energies.
+    // Cell averages preserve a discontinuity falling between mesh nodes.
+    const diagonal = Float64Array.from({ length: intervals }, (_, i) => {
+      const distance = Math.min(i, intervals - i) * dx;
+      const left = distance - dx / 2;
+      const right = distance + dx / 2;
+      const overlap = Math.max(0, Math.min(right, a / 2) - Math.max(left, -a / 2));
+      return 2 * kinetic + height * (1 - overlap / dx);
+    });
+    return { diagonal, kinetic };
+  }
+
+  function blochValues(hamiltonian, reducedK) {
+    const { diagonal, kinetic } = hamiltonian;
+    const n = diagonal.length;
+    const phase = Math.PI * reducedK;
+    const floor = kinetic * 1e-14;
+    const guard = value => Math.abs(value) < floor ? -floor : value;
+    // H is cyclic Hermitian: H[0,N-1] = -s exp(-ikc).
+    // Eliminate the open chain and retain its complex coupling to the last
+    // node. Sylvester inertia counts eigenvalues below a trial E in O(N).
+    function countBelow(energy) {
+      let pivot = guard(diagonal[0] - energy);
+      let real = -kinetic * Math.cos(phase);
+      let imaginary = -kinetic * Math.sin(phase);
+      let last = diagonal[n - 1] - energy;
+      let count = pivot < 0 ? 1 : 0;
+      for (let i = 0; i < n - 1; i++) {
+        last -= (real * real + imaginary * imaginary) / pivot;
+        if (i === n - 2) break;
+        const factor = -kinetic / pivot;
+        real = (i === n - 3 ? -kinetic : 0) - factor * real;
+        imaginary = -factor * imaginary;
+        pivot = guard(diagonal[i + 1] - energy - kinetic * kinetic / pivot);
+        if (pivot < 0) count++;
+      }
+      if (last < 0) count++;
+      return count;
+    }
+    const lower = Math.min(...diagonal) - 2 * kinetic - 1;
+    const upper = Math.max(...diagonal) + 2 * kinetic + 1;
+    return Array.from({ length: BAND_COUNT }, (_, state) => Math.max(0, bisect(
+      energy => countBelow(energy) <= state ? 1 : -1, lower, upper, true,
+    )));
+  }
+
+  function isolatedValues(a, intervals) {
+    // The infinite-barrier limit is a separate Dirichlet finite-difference
+    // problem on the well, rather than a very large finite barrier.
+    const kinetic = KINETIC / (a / intervals) ** 2;
+    function countBelow(energy) {
+      let pivot = 1;
+      let count = 0;
+      for (let i = 1; i < intervals; i++) {
+        pivot = 2 * kinetic - energy - (i > 1 ? kinetic * kinetic / pivot : 0);
+        if (Math.abs(pivot) < kinetic * 1e-14) pivot = -kinetic * 1e-14;
+        if (pivot < 0) count++;
+      }
+      return count;
+    }
+    return Array.from({ length: BAND_COUNT }, (_, state) => bisect(
+      energy => countBelow(energy) <= state ? 1 : -1, -1, 4 * kinetic + 1, true,
+    ));
+  }
+
+  function spectrum(a, c, height, regime, intervals = DEFAULT_INTERVALS) {
+    if (regime === "isolated") {
+      const levels = isolatedValues(a, intervals);
+      return { edges: levels.map(min => ({ min, max: min })), at: () => levels };
+    }
+    const potential = regime === "free" ? 0 : height;
+    const edges = gridEdges(a, c, potential, intervals);
+    const hamiltonian = gridHamiltonian(a, c, potential, intervals);
+    return { edges, at: k => blochValues(hamiltonian, k) };
+  }
+
+  function solve({ a, c, height, regime, intervals = DEFAULT_INTERVALS }) {
     if (![a, c, height].every(Number.isFinite) || !(a > 0 && c > a && height >= 0)) {
       throw new Error("Требуется 0 < a < c и U ≥ 0.");
     }
-    const { edges, at } = spectrum(a, c, height, regime);
+    if (!["free", "finite", "isolated"].includes(regime)) {
+      throw new Error("Неизвестный режим расчёта.");
+    }
+    if (!Number.isInteger(intervals) || intervals < 32 || intervals > 4096 || intervals % 2) {
+      throw new Error("Число шагов должно быть чётным, от 32 до 4096.");
+    }
+    const { edges, at } = spectrum(a, c, height, regime, intervals);
     const steps = 40;
     const half = Array.from({ length: steps + 1 }, (_, i) => at(i / steps));
     const bands = edges.map((_, n) => Array.from({ length: 2 * steps + 1 }, (_, i) => {
@@ -194,23 +164,29 @@
       return [j / steps, half[Math.abs(j)][n]];
     }));
     const maxHeight = 15;
-    const sweepHeights = Array.from({ length: 31 }, (_, i) => maxHeight * (i / 30));
-    if (regime === "finite" && height > 0 && !sweepHeights.some(u => Math.abs(u - height) < 1e-10)) {
+    const sweepHeights = Array.from({ length: 31 }, (_, i) => maxHeight * i / 30);
+    if (regime === "finite" && !sweepHeights.some(u => Math.abs(u - height) < 1e-10)) {
       sweepHeights.push(height);
       sweepHeights.sort((u, v) => u - v);
     }
-    const sweep = sweepHeights.map(u => [
-      u, gaps(regime === "finite" && Math.abs(u - height) < 1e-10 ? edges : spectrum(a, c, u, "finite").edges),
-    ]);
-    const gridComparison = regime === "isolated" ? [] : GRID_SIZES.map(intervals => {
-      const numerical = gridEdges(a, c, regime === "free" ? 0 : height, intervals);
-      const maxError = Math.max(...numerical.map(({ min, max }, i) => (
-        Math.max(Math.abs(min - edges[i].min), Math.abs(max - edges[i].max))
-      )));
-      return { intervals, firstGap: gaps(numerical)[0], maxError };
+    const sweep = sweepHeights.map(u => [u, gaps(gridEdges(a, c, u, intervals))]);
+    const referenceIntervals = 2 * intervals;
+    const reference = regime === "isolated"
+      ? isolatedValues(a, referenceIntervals).map(min => ({ min, max: min }))
+      : gridEdges(a, c, regime === "free" ? 0 : height, referenceIntervals);
+    const gridSizes = [intervals / 4, intervals / 2, intervals]
+      .filter(n => Number.isInteger(n) && n >= 16 && n % 2 === 0);
+    const gridComparison = gridSizes.map(n => {
+      const numerical = regime === "isolated"
+        ? isolatedValues(a, n).map(min => ({ min, max: min }))
+        : gridEdges(a, c, regime === "free" ? 0 : height, n);
+      const maxError = Math.max(...numerical.map(({ min, max }, i) => Math.max(
+        Math.abs(min - reference[i].min), Math.abs(max - reference[i].max))));
+      return { intervals: n, firstGap: gaps(numerical)[0], maxError };
     });
-    return { bands, edges, gaps: gaps(edges), sweep, maxHeight, gridComparison };
+    return { method: "finite-difference-bloch", intervals, referenceIntervals,
+      bands, edges, gaps: gaps(edges), sweep, maxHeight, gridComparison };
   }
 
-  globalThis.Simulation = { solve };
+  globalThis.Simulation = { solve, spectrum, gridEdges, gridHamiltonian, blochValues };
 })();

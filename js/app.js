@@ -57,13 +57,15 @@
       ? "Свободный электрон · все щели закрыты."
       : config.regime === "isolated"
         ? "Изолированная яма · ширина каждой зоны равна нулю."
-        : "Готово · показаны первые пять энергетических зон.");
+        : "Готово · конечные разности и условие Блоха · N = " + data.intervals + ".");
     renderRows("band-values", data.edges.map(({ min, max }, i) => [
       i + 1, number(min, 5), number(max, 5), number(max - min, 5),
       i < data.gaps.length ? number(data.gaps[i], 5) : "—",
     ]));
     byId("grid-check").hidden = !data.gridComparison.length;
     byId("isolated-grid-note").hidden = Boolean(data.gridComparison.length);
+    byId("grid-reference").textContent = "Сравнение границ зон с сеткой N = " + data.referenceIntervals +
+      ". Это оценка сходимости, а не точная погрешность.";
     renderRows("grid-values", data.gridComparison.map(({ intervals, firstGap, maxError }) => [
       intervals, number(firstGap, 9), number(maxError, 9),
     ]));
